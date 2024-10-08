@@ -1,10 +1,14 @@
 package main
 
 import (
-	"os"
-	"log"
 	"encoding/json"
+	"log"
+	"net"
 	"net/http"
+	"os"
+	"sync"
+	"time"
+
 	"github.com/gorilla/mux"
 	"github.com/krakendio/bloomfilter/v2/rpc/client"
 )
@@ -14,67 +18,166 @@ type RevokeRequest struct {
 	Subject string `json:"subject"`
 }
 
-func StatusHandler(w http.ResponseWriter, r *http.Request) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	w.Write([]byte(`{"status": 200, "message": "OK"}`))
-}
-
 type check struct {
 	Status int `json:"status"`
 	Subject string `json:"subject"`
 	Exists bool `json:"exists"`
 }
 
-func CheckHandler(w http.ResponseWriter, r *http.Request) {
-	bloomServer, err := client.New(os.Getenv("BLOOM_SERVER"))
-	if err != nil {
-		panic(err)
-	}
-	defer bloomServer.Close()
+var (
+	bloomServers 	[]*client.Bloomfilter
+	mu 						sync.RWMutex
+	isProduction 	bool
+)
 
-	var req RevokeRequest
-	err2 := json.NewDecoder(r.Body).Decode(&req)
-	if err2 != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
+const (
+	productionBloomPort = "8020"
+	internalDNSSuffix = ".internal"
+)
 
-	subject := req.Key + "-" + req.Subject
+func init() {
+	isProduction = os.Getenv("ENVIRONMENT") == "production"
+	updateBloomServers()
+	if isProduction {
+    go periodicUpdate()
+  }
+}
 
-	exists, _ := bloomServer.Check([]byte(subject))
+func updateBloomServers() {
+  if isProduction {
+    updateProductionBloomServers()
+  } else {
+    updateDevBloomServer()
+  }
+}
+
+func updateProductionBloomServers() {
+  appName := os.Getenv("GATEWAY_APP_NAME")
+  if appName == "" {
+    log.Fatal("GATEWAY_APP_NAME environment variable is not set")
+  }
+
+  fullDNSName := appName + internalDNSSuffix
+  ips, err := net.LookupIP(fullDNSName)
+  if err != nil {
+    log.Printf("Error looking up IPs for %s: %v", fullDNSName, err)
+    return
+  }
+
+  var servers []*client.Bloomfilter
+  for _, ip := range ips {
+    if ip.To4() == nil { // This checks if it's an IPv6 address
+      serverAddress := net.JoinHostPort(ip.String(), productionBloomPort)
+      bf, err := client.New(serverAddress)
+      if err != nil {
+        log.Printf("Error connecting to bloom server %s: %v", serverAddress, err)
+        continue
+      }
+      servers = append(servers, bf)
+    }
+  }
+
+  mu.Lock()
+  bloomServers = servers
+  mu.Unlock()
+
+  log.Printf("Updated bloom servers: %v", servers)
+}
+
+func updateDevBloomServer() {
+  devBloomServer := os.Getenv("BLOOM_SERVER")
+  if devBloomServer == "" {
+    log.Fatal("BLOOM_SERVER environment variable is not set")
+  }
+
+  bf, err := client.New(devBloomServer)
+  if err != nil {
+    log.Fatalf("Error connecting to dev bloom server %s: %v", devBloomServer, err)
+  }
+
+  mu.Lock()
+  bloomServers = []*client.Bloomfilter{bf}
+  mu.Unlock()
+
+  log.Printf("Using dev bloom server: %s", devBloomServer)
+}
+
+func periodicUpdate() {
+  ticker := time.NewTicker(5 * time.Minute)
+  for range ticker.C {
+    updateBloomServers()
+  }
+}
+
+func getBloomClients() []*client.Bloomfilter {
+  mu.RLock()
+  defer mu.RUnlock()
+  return bloomServers
+}
+
+func StatusHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(check{
-		Status: 200,
-		Subject: subject,
-		Exists: exists,
-	})
+	w.Write([]byte(`{"status": 200, "message": "OK"}`))
+}
+
+func CheckHandler(w http.ResponseWriter, r *http.Request) {
+  var req RevokeRequest
+  if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+    http.Error(w, err.Error(), http.StatusBadRequest)
+    return
+  }
+
+  subject := req.Key + "-" + req.Subject
+  exists := false
+
+  clients := getBloomClients()
+  for _, c := range clients {
+    e, err := c.Check([]byte(subject))
+    if err != nil {
+      log.Printf("Error checking bloom filter: %v", err)
+      continue
+    }
+    if e {
+      exists = true
+      break
+    }
+  }
+
+  w.Header().Set("Content-Type", "application/json")
+  json.NewEncoder(w).Encode(check{
+    Status:  http.StatusOK,
+    Subject: subject,
+    Exists:  exists,
+  })
 }
 
 func AddHandler(w http.ResponseWriter, r *http.Request) {
-	bloomServer, err := client.New(os.Getenv("BLOOM_SERVER"))
-	if err != nil {
-		panic(err)
-	}
-	defer bloomServer.Close()
+  var req RevokeRequest
+  if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+    http.Error(w, err.Error(), http.StatusBadRequest)
+    return
+  }
 
-	var req RevokeRequest
-	err2 := json.NewDecoder(r.Body).Decode(&req)
-	if err2 != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	subject := req.Key + "-" + req.Subject
-	err = bloomServer.Add([]byte(subject))
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return
-	}
-	log.Println("Added:", subject)
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusCreated)
-	w.Write([]byte(`{"status": 201, "message": "Added"}`))
+  subject := req.Key + "-" + req.Subject
+  clients := getBloomClients()
+
+  var wg sync.WaitGroup
+  for _, c := range clients {
+    wg.Add(1)
+    go func(c *client.Bloomfilter) {
+      defer wg.Done()
+      if err := c.Add([]byte(subject)); err != nil {
+        log.Printf("Error adding to bloom filter: %v", err)
+      }
+    }(c)
+  }
+  wg.Wait()
+
+  log.Println("Added:", subject)
+  w.Header().Set("Content-Type", "application/json")
+  w.WriteHeader(http.StatusCreated)
+  w.Write([]byte(`{"status": 201, "message": "Added"}`))
 }
 
 func main() {

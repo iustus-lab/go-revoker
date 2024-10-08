@@ -1,0 +1,4 @@
+# flyctl launch added from .gitignore
+**/tmp
+**/revoker
+fly.toml
