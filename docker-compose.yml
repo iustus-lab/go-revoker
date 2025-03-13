@@ -8,6 +8,7 @@ services:
       - 8008:3005
     environment:
       - BLOOM_SERVER=krakend:8020
+      - ENVIRONMENT=development
     volumes:
       - .:/go-revoker
     networks:

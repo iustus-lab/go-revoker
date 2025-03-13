@@ -3,8 +3,11 @@ module revoker
 go 1.19
 
 require (
-	github.com/gorilla/mux v1.8.0 // indirect
-	github.com/krakendio/bloomfilter/v2 v2.0.2 // indirect
+	github.com/gorilla/mux v1.8.0
+	github.com/krakendio/bloomfilter/v2 v2.0.2
+)
+
+require (
 	github.com/tmthrgd/atomics v0.0.0-20190904060638-dc7a5fcc7e0d // indirect
 	github.com/tmthrgd/go-bitset v0.0.0-20190904054048-394d9a556c05 // indirect
 	github.com/tmthrgd/go-bitwise v0.0.0-20190904053232-1430ee983fca // indirect
