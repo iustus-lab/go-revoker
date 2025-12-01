@@ -238,12 +238,17 @@ func getBloomClients() []*client.Bloomfilter {
 
 func StatusHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	resp, err := json.Marshal(map[string]interface{}{
 		"status":  200,
 		"message": "OK",
 		"version": version,
 	})
+	if err != nil {
+		http.Error(w, "failed to encode response", http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	w.Write(resp)
 }
 
 func HealthHandler(w http.ResponseWriter, r *http.Request) {
@@ -271,12 +276,17 @@ func HealthHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	w.WriteHeader(http.StatusOK)
-	json.NewEncoder(w).Encode(map[string]interface{}{
+	resp, err := json.Marshal(map[string]interface{}{
 		"status":  200,
 		"message": "healthy",
 		"version": version,
 	})
+	if err != nil {
+		http.Error(w, "failed to encode response", http.StatusInternalServerError)
+		return
+	}
+	w.WriteHeader(http.StatusOK)
+	w.Write(resp)
 }
 
 func CheckHandler(w http.ResponseWriter, r *http.Request) {
