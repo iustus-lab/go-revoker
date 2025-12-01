@@ -1,4 +1,4 @@
-FROM golang:alpine3.25
+FROM golang:1.25-alpine3.22
 
 RUN mkdir /revoker
 WORKDIR /revoker

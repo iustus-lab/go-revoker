@@ -9,7 +9,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gorilla/mux"
 	"github.com/krakendio/bloomfilter/v2/rpc/client"
 )
 
@@ -181,13 +180,13 @@ func AddHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
-	r := mux.NewRouter()
-	r.HandleFunc("/", StatusHandler).Methods("GET")
-	r.HandleFunc("/check", CheckHandler).Methods("POST")
-	r.HandleFunc("/add", AddHandler).Methods("POST")
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET /", StatusHandler)
+	mux.HandleFunc("POST /check", CheckHandler)
+	mux.HandleFunc("POST /add", AddHandler)
 	srv := &http.Server{
-		Addr: ":8080",
-		Handler: r,
+		Addr:    ":8080",
+		Handler: mux,
 	}
 	log.Println("Starting Revoker on port 8080")
 	log.Fatal(srv.ListenAndServe())
