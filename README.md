@@ -9,38 +9,81 @@ Small Go service for revoking JWT tokens with [KrakenD](https://www.krakend.io/)
 
 ## Configuration
 
+Revoker supports two discovery modes for finding bloom filter servers: **static** and **dns**.
+
 ### Environment Variables
+
+#### General
 
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `PORT` | No | `8080` | Port the server listens on |
-| `BLOOM_SERVER` | Yes (single-server mode) | - | Address of your KrakenD bloom filter RPC server |
-| `BLOOM_MULTIPLE` | No | `false` | Set to `"true"` to enable multi-server mode |
-| `KRAKEND_SERVICE_NAME` | Yes (multi-server mode) | - | DNS name prefix for discovering bloom servers via internal DNS |
-| `BLOOM_SERVER_PORT` | No | `8020` | Port used to connect to bloom filter servers (multi-server mode) |
-| `DNS_SUFFIX` | No | `.internal` | DNS suffix for service discovery (multi-server mode) |
+| `BLOOM_DISCOVERY` | No | `static` | Discovery mode: `static` or `dns` |
 
-### Single Server Mode (Default)
+#### Static Discovery Mode
 
-For local development or single-instance deployments, set the `BLOOM_SERVER` environment variable:
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `BLOOM_SERVERS` | Yes | - | Comma-separated list of bloom server addresses (e.g., `server1:8020,server2:8020`) |
+
+#### DNS Discovery Mode
+
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `BLOOM_DNS_NAME` | Yes | - | DNS name to lookup for bloom server IPs (e.g., `krakend-gateway.internal`) |
+| `BLOOM_DNS_PORT` | No | `8020` | Port to connect to on discovered servers |
+
+### Static Discovery Mode (Default)
+
+For local development or when you have a fixed list of bloom servers:
 
 ```bash
-BLOOM_SERVER=localhost:1234
+# Single server
+BLOOM_SERVERS=localhost:8020
+
+# Multiple servers
+BLOOM_SERVERS=server1:8020,server2:8020,server3:8020
 ```
 
-### Multi-Server Mode
+### DNS Discovery Mode
 
-For deployments with multiple KrakenD instances (e.g., on Fly.io), set `BLOOM_MULTIPLE` to `"true"` and provide the service name:
+For dynamic environments where bloom servers are discovered via DNS (e.g., Fly.io, Kubernetes):
 
 ```bash
-BLOOM_MULTIPLE=true
-KRAKEND_SERVICE_NAME=krakend-gateway
+BLOOM_DISCOVERY=dns
+BLOOM_DNS_NAME=krakend-gateway.internal
+BLOOM_DNS_PORT=8020
 ```
 
 In this mode, the service will:
-- Perform DNS lookups using `<KRAKEND_SERVICE_NAME><DNS_SUFFIX>` to discover bloom server IPs
-- Connect to all discovered addresses on the configured `BLOOM_SERVER_PORT`
+- Perform DNS lookups on `BLOOM_DNS_NAME` to discover bloom server IPs
+- Connect to all discovered addresses (both IPv4 and IPv6) on `BLOOM_DNS_PORT`
 - Periodically refresh the server list every 5 minutes
+
+#### Example: Fly.io
+
+```bash
+BLOOM_DISCOVERY=dns
+BLOOM_DNS_NAME=krakend-gateway.internal
+```
+
+#### Example: Kubernetes
+
+```bash
+BLOOM_DISCOVERY=dns
+BLOOM_DNS_NAME=krakend-bloom.default.svc.cluster.local
+```
+
+### Extending Discovery
+
+The discovery system is designed to be extensible. New discovery providers can be added by implementing the `BloomServerDiscovery` interface:
+
+```go
+type BloomServerDiscovery interface {
+    Discover() ([]string, error)
+    SupportsRefresh() bool
+}
+```
 
 ### Routes
 

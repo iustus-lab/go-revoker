@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net"
 	"net/http"
@@ -17,41 +18,121 @@ import (
 	"github.com/krakendio/bloomfilter/v2/rpc/client"
 )
 
+// BloomServerDiscovery defines the interface for discovering bloom server addresses
+type BloomServerDiscovery interface {
+	// Discover returns a list of bloom server addresses
+	Discover() ([]string, error)
+	// SupportsRefresh indicates if this discovery method supports periodic refresh
+	SupportsRefresh() bool
+}
+
+// StaticDiscovery returns a fixed list of bloom server addresses
+type StaticDiscovery struct {
+	Servers []string
+}
+
+func NewStaticDiscovery(servers string) (*StaticDiscovery, error) {
+	if servers == "" {
+		return nil, errors.New("BLOOM_SERVERS is required for static discovery")
+	}
+
+	var addrs []string
+	for _, s := range strings.Split(servers, ",") {
+		addr := strings.TrimSpace(s)
+		if addr != "" {
+			addrs = append(addrs, addr)
+		}
+	}
+
+	if len(addrs) == 0 {
+		return nil, errors.New("BLOOM_SERVERS must contain at least one server address")
+	}
+
+	return &StaticDiscovery{Servers: addrs}, nil
+}
+
+func (s *StaticDiscovery) Discover() ([]string, error) {
+	return s.Servers, nil
+}
+
+func (s *StaticDiscovery) SupportsRefresh() bool {
+	return false
+}
+
+// DNSDiscovery discovers bloom servers via DNS lookup
+type DNSDiscovery struct {
+	DNSName string
+	Port    string
+}
+
+func NewDNSDiscovery(dnsName, port string) (*DNSDiscovery, error) {
+	if dnsName == "" {
+		return nil, errors.New("BLOOM_DNS_NAME is required for DNS discovery")
+	}
+	if port == "" {
+		port = "8020"
+	}
+	return &DNSDiscovery{DNSName: dnsName, Port: port}, nil
+}
+
+func (d *DNSDiscovery) Discover() ([]string, error) {
+	ips, err := net.LookupIP(d.DNSName)
+	if err != nil {
+		return nil, fmt.Errorf("DNS lookup failed for %s: %w", d.DNSName, err)
+	}
+
+	var addrs []string
+	for _, ip := range ips {
+		addrs = append(addrs, net.JoinHostPort(ip.String(), d.Port))
+	}
+
+	if len(addrs) == 0 {
+		return nil, fmt.Errorf("no IP addresses found for %s", d.DNSName)
+	}
+
+	return addrs, nil
+}
+
+func (d *DNSDiscovery) SupportsRefresh() bool {
+	return true
+}
+
 // Config holds the application configuration
 type Config struct {
-	Port               string
-	BloomServer        string
-	BloomMultiple      bool
-	KrakendServiceName string
-	BloomServerPort    string
-	DNSSuffix          string
+	Port      string
+	Discovery BloomServerDiscovery
 }
 
-// LoadConfig loads configuration from environment variables with defaults
-func LoadConfig() *Config {
+// LoadConfig loads configuration from environment variables
+func LoadConfig() (*Config, error) {
 	cfg := &Config{
-		Port:            getEnvOrDefault("PORT", "8080"),
-		BloomServer:     os.Getenv("BLOOM_SERVER"),
-		BloomMultiple:   os.Getenv("BLOOM_MULTIPLE") == "true",
-		KrakendServiceName: os.Getenv("KRAKEND_SERVICE_NAME"),
-		BloomServerPort: getEnvOrDefault("BLOOM_SERVER_PORT", "8020"),
-		DNSSuffix:       getEnvOrDefault("DNS_SUFFIX", ".internal"),
+		Port: getEnvOrDefault("PORT", "8080"),
 	}
-	return cfg
-}
 
-// Validate checks that required configuration is present
-func (c *Config) Validate() error {
-	if c.BloomMultiple {
-		if c.KrakendServiceName == "" {
-			return errors.New("KRAKEND_SERVICE_NAME environment variable is required when BLOOM_MULTIPLE is true")
+	discoveryType := getEnvOrDefault("BLOOM_DISCOVERY", "static")
+
+	switch discoveryType {
+	case "static":
+		discovery, err := NewStaticDiscovery(os.Getenv("BLOOM_SERVERS"))
+		if err != nil {
+			return nil, err
 		}
-	} else {
-		if c.BloomServer == "" {
-			return errors.New("BLOOM_SERVER environment variable is required")
+		cfg.Discovery = discovery
+
+	case "dns":
+		dnsName := os.Getenv("BLOOM_DNS_NAME")
+		port := getEnvOrDefault("BLOOM_DNS_PORT", "8020")
+		discovery, err := NewDNSDiscovery(dnsName, port)
+		if err != nil {
+			return nil, err
 		}
+		cfg.Discovery = discovery
+
+	default:
+		return nil, fmt.Errorf("unknown BLOOM_DISCOVERY type: %s (supported: static, dns)", discoveryType)
 	}
-	return nil
+
+	return cfg, nil
 }
 
 func getEnvOrDefault(key, defaultValue string) string {
@@ -103,56 +184,41 @@ const (
 )
 
 func init() {
-	cfg = LoadConfig()
-	if err := cfg.Validate(); err != nil {
+	var err error
+	cfg, err = LoadConfig()
+	if err != nil {
 		slog.Error("configuration error", "error", err)
 		os.Exit(1)
 	}
 
 	updateBloomServers()
-	if cfg.BloomMultiple {
+	if cfg.Discovery.SupportsRefresh() {
 		go periodicUpdate()
 	}
 }
 
 func updateBloomServers() {
-	if cfg.BloomMultiple {
-		fullDNSName := cfg.KrakendServiceName + cfg.DNSSuffix
-		ips, err := net.LookupIP(fullDNSName)
-		if err != nil {
-			slog.Error("failed to lookup IPs", "dns_name", fullDNSName, "error", err)
-			return
-		}
-
-		var servers []*client.Bloomfilter
-		for _, ip := range ips {
-			serverAddress := net.JoinHostPort(ip.String(), cfg.BloomServerPort)
-			bf, err := client.New(serverAddress)
-			if err != nil {
-				slog.Error("failed to connect to bloom server", "address", serverAddress, "error", err)
-				continue
-			}
-			servers = append(servers, bf)
-		}
-
-		mu.Lock()
-		bloomServers = servers
-		mu.Unlock()
-
-		slog.Info("updated bloom servers", "count", len(servers))
-	} else {
-		bf, err := client.New(cfg.BloomServer)
-		if err != nil {
-			slog.Error("failed to connect to bloom server", "address", cfg.BloomServer, "error", err)
-			os.Exit(1)
-		}
-
-		mu.Lock()
-		bloomServers = []*client.Bloomfilter{bf}
-		mu.Unlock()
-
-		slog.Info("using bloom server", "address", cfg.BloomServer)
+	addrs, err := cfg.Discovery.Discover()
+	if err != nil {
+		slog.Error("failed to discover bloom servers", "error", err)
+		return
 	}
+
+	var servers []*client.Bloomfilter
+	for _, addr := range addrs {
+		bf, err := client.New(addr)
+		if err != nil {
+			slog.Error("failed to connect to bloom server", "address", addr, "error", err)
+			continue
+		}
+		servers = append(servers, bf)
+	}
+
+	mu.Lock()
+	bloomServers = servers
+	mu.Unlock()
+
+	slog.Info("updated bloom servers", "count", len(servers), "addresses", addrs)
 }
 
 func periodicUpdate() {
@@ -163,9 +229,9 @@ func periodicUpdate() {
 }
 
 func getBloomClients() []*client.Bloomfilter {
-  mu.RLock()
-  defer mu.RUnlock()
-  return bloomServers
+	mu.RLock()
+	defer mu.RUnlock()
+	return bloomServers
 }
 
 func StatusHandler(w http.ResponseWriter, r *http.Request) {
