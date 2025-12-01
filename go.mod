@@ -1,11 +1,8 @@
 module revoker
 
-go 1.19
+go 1.25
 
-require (
-	github.com/gorilla/mux v1.8.0
-	github.com/krakendio/bloomfilter/v2 v2.0.2
-)
+require github.com/krakendio/bloomfilter/v2 v2.0.2
 
 require (
 	github.com/tmthrgd/atomics v0.0.0-20190904060638-dc7a5fcc7e0d // indirect
