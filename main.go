@@ -139,6 +139,8 @@ func StatusHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func CheckHandler(w http.ResponseWriter, r *http.Request) {
+  ctx := r.Context()
+
   r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodySize)
   var req RevokeRequest
   if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -156,6 +158,10 @@ func CheckHandler(w http.ResponseWriter, r *http.Request) {
 
   clients := getBloomClients()
   for _, c := range clients {
+    // Check if request was cancelled
+    if ctx.Err() != nil {
+      return
+    }
     e, err := c.Check([]byte(subject))
     if err != nil {
       log.Printf("Error checking bloom filter: %v", err)
@@ -181,6 +187,8 @@ func CheckHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func AddHandler(w http.ResponseWriter, r *http.Request) {
+  ctx := r.Context()
+
   r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodySize)
   var req RevokeRequest
   if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -201,6 +209,10 @@ func AddHandler(w http.ResponseWriter, r *http.Request) {
     wg.Add(1)
     go func(c *client.Bloomfilter) {
       defer wg.Done()
+      // Check if request was cancelled
+      if ctx.Err() != nil {
+        return
+      }
       if err := c.Add([]byte(subject)); err != nil {
         log.Printf("Error adding to bloom filter: %v", err)
       }
