@@ -4,7 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"log"
+	"log/slog"
 	"net"
 	"net/http"
 	"os"
@@ -72,13 +72,14 @@ func updateBloomServers() {
 	if useMultipleBloomServers {
 		serviceName := os.Getenv("KRAKEND_SERVICE_NAME")
 		if serviceName == "" {
-			log.Fatal("KRAKEND_SERVICE_NAME environment variable is not set")
+			slog.Error("KRAKEND_SERVICE_NAME environment variable is not set")
+			os.Exit(1)
 		}
 
 		fullDNSName := serviceName + internalDNSSuffix
 		ips, err := net.LookupIP(fullDNSName)
 		if err != nil {
-			log.Printf("Error looking up IPs for %s: %v", fullDNSName, err)
+			slog.Error("failed to lookup IPs", "dns_name", fullDNSName, "error", err)
 			return
 		}
 
@@ -88,7 +89,7 @@ func updateBloomServers() {
 				serverAddress := net.JoinHostPort(ip.String(), bloomServerPort)
 				bf, err := client.New(serverAddress)
 				if err != nil {
-					log.Printf("Error connecting to bloom server %s: %v", serverAddress, err)
+					slog.Error("failed to connect to bloom server", "address", serverAddress, "error", err)
 					continue
 				}
 				servers = append(servers, bf)
@@ -99,23 +100,25 @@ func updateBloomServers() {
 		bloomServers = servers
 		mu.Unlock()
 
-		log.Printf("Updated bloom servers: %v", servers)
+		slog.Info("updated bloom servers", "count", len(servers))
 	} else {
 		bloomServer := os.Getenv("BLOOM_SERVER")
 		if bloomServer == "" {
-			log.Fatal("BLOOM_SERVER environment variable is not set")
+			slog.Error("BLOOM_SERVER environment variable is not set")
+			os.Exit(1)
 		}
 
 		bf, err := client.New(bloomServer)
 		if err != nil {
-			log.Fatalf("Error connecting to bloom server %s: %v", bloomServer, err)
+			slog.Error("failed to connect to bloom server", "address", bloomServer, "error", err)
+			os.Exit(1)
 		}
 
 		mu.Lock()
 		bloomServers = []*client.Bloomfilter{bf}
 		mu.Unlock()
 
-		log.Printf("Using bloom server: %s", bloomServer)
+		slog.Info("using bloom server", "address", bloomServer)
 	}
 }
 
@@ -164,7 +167,7 @@ func CheckHandler(w http.ResponseWriter, r *http.Request) {
     }
     e, err := c.Check([]byte(subject))
     if err != nil {
-      log.Printf("Error checking bloom filter: %v", err)
+      slog.Error("failed to check bloom filter", "error", err)
       continue
     }
     if e {
@@ -204,7 +207,11 @@ func AddHandler(w http.ResponseWriter, r *http.Request) {
   subject := req.Key + "-" + req.Subject
   clients := getBloomClients()
 
-  var wg sync.WaitGroup
+  var (
+    wg   sync.WaitGroup
+    mu   sync.Mutex
+    errs []error
+  )
   for _, c := range clients {
     wg.Add(1)
     go func(c *client.Bloomfilter) {
@@ -214,13 +221,19 @@ func AddHandler(w http.ResponseWriter, r *http.Request) {
         return
       }
       if err := c.Add([]byte(subject)); err != nil {
-        log.Printf("Error adding to bloom filter: %v", err)
+        mu.Lock()
+        errs = append(errs, err)
+        mu.Unlock()
       }
     }(c)
   }
   wg.Wait()
 
-  log.Println("Added:", subject)
+  if err := errors.Join(errs...); err != nil {
+    slog.Error("failed to add to some bloom filters", "subject", subject, "error", err)
+  }
+
+  slog.Info("added revocation", "subject", subject)
   w.Header().Set("Content-Type", "application/json")
   w.WriteHeader(http.StatusCreated)
   w.Write([]byte(`{"status": 201, "message": "Added"}`))
@@ -241,9 +254,10 @@ func main() {
 
 	// Start server in a goroutine
 	go func() {
-		log.Println("Starting Revoker on port 8080")
+		slog.Info("starting server", "port", 8080)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			log.Fatalf("Server error: %v", err)
+			slog.Error("server error", "error", err)
+			os.Exit(1)
 		}
 	}()
 
@@ -252,15 +266,16 @@ func main() {
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 	<-quit
 
-	log.Println("Shutting down server...")
+	slog.Info("shutting down server...")
 
 	// Give outstanding requests 30 seconds to complete
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
 	if err := srv.Shutdown(ctx); err != nil {
-		log.Fatalf("Server forced to shutdown: %v", err)
+		slog.Error("server forced to shutdown", "error", err)
+		os.Exit(1)
 	}
 
-	log.Println("Server stopped gracefully")
+	slog.Info("server stopped gracefully")
 }
