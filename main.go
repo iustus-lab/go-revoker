@@ -2,10 +2,12 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"log"
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"sync"
 	"time"
 
@@ -13,8 +15,27 @@ import (
 )
 
 type RevokeRequest struct {
-	Key string `json:"key"`
+	Key     string `json:"key"`
 	Subject string `json:"subject"`
+}
+
+func (r *RevokeRequest) Validate() error {
+	r.Key = strings.TrimSpace(r.Key)
+	r.Subject = strings.TrimSpace(r.Subject)
+
+	if r.Key == "" {
+		return errors.New("key is required")
+	}
+	if r.Subject == "" {
+		return errors.New("subject is required")
+	}
+	if len(r.Key) > maxFieldLength {
+		return errors.New("key exceeds maximum length")
+	}
+	if len(r.Subject) > maxFieldLength {
+		return errors.New("subject exceeds maximum length")
+	}
+	return nil
 }
 
 type check struct {
@@ -30,9 +51,10 @@ var (
 )
 
 const (
-	bloomServerPort        = "8020"
-	internalDNSSuffix      = ".internal"
-	maxRequestBodySize     = 1 << 20 // 1 MB
+	bloomServerPort    = "8020"
+	internalDNSSuffix  = ".internal"
+	maxRequestBodySize = 1 << 20 // 1 MB
+	maxFieldLength     = 1024    // Max length for key/subject fields
 )
 
 func init() {
@@ -121,6 +143,11 @@ func CheckHandler(w http.ResponseWriter, r *http.Request) {
     return
   }
 
+  if err := req.Validate(); err != nil {
+    http.Error(w, err.Error(), http.StatusBadRequest)
+    return
+  }
+
   subject := req.Key + "-" + req.Subject
   exists := false
 
@@ -149,6 +176,11 @@ func AddHandler(w http.ResponseWriter, r *http.Request) {
   r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodySize)
   var req RevokeRequest
   if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+    http.Error(w, err.Error(), http.StatusBadRequest)
+    return
+  }
+
+  if err := req.Validate(); err != nil {
     http.Error(w, err.Error(), http.StatusBadRequest)
     return
   }
