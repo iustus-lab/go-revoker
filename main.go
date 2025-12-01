@@ -181,18 +181,18 @@ const (
 	maxFieldLength     = 1024    // Max length for key/subject fields
 )
 
-func init() {
+func initializeConfig() error {
 	var err error
 	cfg, err = LoadConfig()
 	if err != nil {
-		slog.Error("configuration error", "error", err)
-		os.Exit(1)
+		return err
 	}
 
 	updateBloomServers()
 	if cfg.Discovery.SupportsRefresh() {
 		go periodicUpdate()
 	}
+	return nil
 }
 
 func updateBloomServers() {
@@ -366,6 +366,11 @@ func AddHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func main() {
+	if err := initializeConfig(); err != nil {
+		slog.Error("configuration error", "error", err)
+		os.Exit(1)
+	}
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", StatusHandler)
 	mux.HandleFunc("GET /_health", HealthHandler)

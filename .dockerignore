@@ -5,3 +5,7 @@ docker-compose.yml
 README.md
 LICENSE
 CODE_OF_CONDUCT.md
+.vscode/
+.idea/
+*.log
+*.out
