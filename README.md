@@ -11,11 +11,14 @@ Small Go service for revoking JWT tokens with [KrakenD](https://www.krakend.io/)
 
 ### Environment Variables
 
-| Variable | Required | Description |
-|----------|----------|-------------|
-| `BLOOM_SERVER` | Yes (single-server mode) | Address of your KrakenD bloom filter RPC server |
-| `BLOOM_MULTIPLE` | No | Set to `"true"` to enable multi-server mode |
-| `KRAKEND_SERVICE_NAME` | Yes (multi-server mode) | DNS name prefix for discovering bloom servers via internal DNS |
+| Variable | Required | Default | Description |
+|----------|----------|---------|-------------|
+| `PORT` | No | `8080` | Port the server listens on |
+| `BLOOM_SERVER` | Yes (single-server mode) | - | Address of your KrakenD bloom filter RPC server |
+| `BLOOM_MULTIPLE` | No | `false` | Set to `"true"` to enable multi-server mode |
+| `KRAKEND_SERVICE_NAME` | Yes (multi-server mode) | - | DNS name prefix for discovering bloom servers via internal DNS |
+| `BLOOM_SERVER_PORT` | No | `8020` | Port used to connect to bloom filter servers (multi-server mode) |
+| `DNS_SUFFIX` | No | `.internal` | DNS suffix for service discovery (multi-server mode) |
 
 ### Single Server Mode (Default)
 
@@ -35,17 +38,17 @@ KRAKEND_SERVICE_NAME=krakend-gateway
 ```
 
 In this mode, the service will:
-- Perform DNS lookups using `<KRAKEND_SERVICE_NAME>.internal` to discover bloom server IPs
-- Connect to all discovered IPv6 addresses on port 8020
+- Perform DNS lookups using `<KRAKEND_SERVICE_NAME><DNS_SUFFIX>` to discover bloom server IPs
+- Connect to all discovered addresses on the configured `BLOOM_SERVER_PORT`
 - Periodically refresh the server list every 5 minutes
 
 ### Routes
 
-The service maintains three (3) routes:
+The service maintains four (4) routes:
 
 #### `/ (GET)`
 
-The base route returns a 200 response to any GET request. This request exists primarily for health checks.
+The base route returns a 200 response to any GET request. This is a simple liveness check.
 
 **Response:**
 
@@ -53,6 +56,37 @@ The base route returns a 200 response to any GET request. This request exists pr
 {
   "status": 200,
   "message": "OK"
+}
+```
+
+#### `/_health (GET)`
+
+The health route performs a deep health check by verifying connectivity to at least one bloom server.
+
+**Response (healthy):**
+
+```json
+{
+  "status": 200,
+  "message": "healthy"
+}
+```
+
+**Response (unhealthy - no servers configured):**
+
+```json
+{
+  "status": 503,
+  "message": "no bloom servers available"
+}
+```
+
+**Response (unhealthy - servers unreachable):**
+
+```json
+{
+  "status": 503,
+  "message": "bloom servers unreachable"
 }
 ```
 

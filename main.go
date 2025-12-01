@@ -17,6 +17,50 @@ import (
 	"github.com/krakendio/bloomfilter/v2/rpc/client"
 )
 
+// Config holds the application configuration
+type Config struct {
+	Port               string
+	BloomServer        string
+	BloomMultiple      bool
+	KrakendServiceName string
+	BloomServerPort    string
+	DNSSuffix          string
+}
+
+// LoadConfig loads configuration from environment variables with defaults
+func LoadConfig() *Config {
+	cfg := &Config{
+		Port:            getEnvOrDefault("PORT", "8080"),
+		BloomServer:     os.Getenv("BLOOM_SERVER"),
+		BloomMultiple:   os.Getenv("BLOOM_MULTIPLE") == "true",
+		KrakendServiceName: os.Getenv("KRAKEND_SERVICE_NAME"),
+		BloomServerPort: getEnvOrDefault("BLOOM_SERVER_PORT", "8020"),
+		DNSSuffix:       getEnvOrDefault("DNS_SUFFIX", ".internal"),
+	}
+	return cfg
+}
+
+// Validate checks that required configuration is present
+func (c *Config) Validate() error {
+	if c.BloomMultiple {
+		if c.KrakendServiceName == "" {
+			return errors.New("KRAKEND_SERVICE_NAME environment variable is required when BLOOM_MULTIPLE is true")
+		}
+	} else {
+		if c.BloomServer == "" {
+			return errors.New("BLOOM_SERVER environment variable is required")
+		}
+	}
+	return nil
+}
+
+func getEnvOrDefault(key, defaultValue string) string {
+	if value := os.Getenv(key); value != "" {
+		return value
+	}
+	return defaultValue
+}
+
 type RevokeRequest struct {
 	Key     string `json:"key"`
 	Subject string `json:"subject"`
@@ -48,35 +92,32 @@ type check struct {
 }
 
 var (
-	bloomServers            []*client.Bloomfilter
-	mu                      sync.RWMutex
-	useMultipleBloomServers bool
+	bloomServers []*client.Bloomfilter
+	mu           sync.RWMutex
+	cfg          *Config
 )
 
 const (
-	bloomServerPort    = "8020"
-	internalDNSSuffix  = ".internal"
 	maxRequestBodySize = 1 << 20 // 1 MB
 	maxFieldLength     = 1024    // Max length for key/subject fields
 )
 
 func init() {
-	useMultipleBloomServers = os.Getenv("BLOOM_MULTIPLE") == "true"
+	cfg = LoadConfig()
+	if err := cfg.Validate(); err != nil {
+		slog.Error("configuration error", "error", err)
+		os.Exit(1)
+	}
+
 	updateBloomServers()
-	if useMultipleBloomServers {
+	if cfg.BloomMultiple {
 		go periodicUpdate()
 	}
 }
 
 func updateBloomServers() {
-	if useMultipleBloomServers {
-		serviceName := os.Getenv("KRAKEND_SERVICE_NAME")
-		if serviceName == "" {
-			slog.Error("KRAKEND_SERVICE_NAME environment variable is not set")
-			os.Exit(1)
-		}
-
-		fullDNSName := serviceName + internalDNSSuffix
+	if cfg.BloomMultiple {
+		fullDNSName := cfg.KrakendServiceName + cfg.DNSSuffix
 		ips, err := net.LookupIP(fullDNSName)
 		if err != nil {
 			slog.Error("failed to lookup IPs", "dns_name", fullDNSName, "error", err)
@@ -85,15 +126,13 @@ func updateBloomServers() {
 
 		var servers []*client.Bloomfilter
 		for _, ip := range ips {
-			if ip.To4() == nil { // This checks if it's an IPv6 address
-				serverAddress := net.JoinHostPort(ip.String(), bloomServerPort)
-				bf, err := client.New(serverAddress)
-				if err != nil {
-					slog.Error("failed to connect to bloom server", "address", serverAddress, "error", err)
-					continue
-				}
-				servers = append(servers, bf)
+			serverAddress := net.JoinHostPort(ip.String(), cfg.BloomServerPort)
+			bf, err := client.New(serverAddress)
+			if err != nil {
+				slog.Error("failed to connect to bloom server", "address", serverAddress, "error", err)
+				continue
 			}
+			servers = append(servers, bf)
 		}
 
 		mu.Lock()
@@ -102,15 +141,9 @@ func updateBloomServers() {
 
 		slog.Info("updated bloom servers", "count", len(servers))
 	} else {
-		bloomServer := os.Getenv("BLOOM_SERVER")
-		if bloomServer == "" {
-			slog.Error("BLOOM_SERVER environment variable is not set")
-			os.Exit(1)
-		}
-
-		bf, err := client.New(bloomServer)
+		bf, err := client.New(cfg.BloomServer)
 		if err != nil {
-			slog.Error("failed to connect to bloom server", "address", bloomServer, "error", err)
+			slog.Error("failed to connect to bloom server", "address", cfg.BloomServer, "error", err)
 			os.Exit(1)
 		}
 
@@ -118,7 +151,7 @@ func updateBloomServers() {
 		bloomServers = []*client.Bloomfilter{bf}
 		mu.Unlock()
 
-		slog.Info("using bloom server", "address", bloomServer)
+		slog.Info("using bloom server", "address", cfg.BloomServer)
 	}
 }
 
@@ -139,6 +172,35 @@ func StatusHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	w.Write([]byte(`{"status": 200, "message": "OK"}`))
+}
+
+func HealthHandler(w http.ResponseWriter, r *http.Request) {
+	clients := getBloomClients()
+	if len(clients) == 0 {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusServiceUnavailable)
+		w.Write([]byte(`{"status": 503, "message": "no bloom servers available"}`))
+		return
+	}
+
+	// Check connectivity to at least one bloom server
+	healthy := false
+	for _, c := range clients {
+		if _, err := c.Check([]byte("health-check")); err == nil {
+			healthy = true
+			break
+		}
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	if !healthy {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		w.Write([]byte(`{"status": 503, "message": "bloom servers unreachable"}`))
+		return
+	}
+
+	w.WriteHeader(http.StatusOK)
+	w.Write([]byte(`{"status": 200, "message": "healthy"}`))
 }
 
 func CheckHandler(w http.ResponseWriter, r *http.Request) {
@@ -242,10 +304,11 @@ func AddHandler(w http.ResponseWriter, r *http.Request) {
 func main() {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /", StatusHandler)
+	mux.HandleFunc("GET /_health", HealthHandler)
 	mux.HandleFunc("POST /check", CheckHandler)
 	mux.HandleFunc("POST /add", AddHandler)
 	srv := &http.Server{
-		Addr:         ":8080",
+		Addr:         ":" + cfg.Port,
 		Handler:      mux,
 		ReadTimeout:  5 * time.Second,
 		WriteTimeout: 10 * time.Second,
@@ -254,7 +317,7 @@ func main() {
 
 	// Start server in a goroutine
 	go func() {
-		slog.Info("starting server", "port", 8080)
+		slog.Info("starting server", "port", cfg.Port)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			slog.Error("server error", "error", err)
 			os.Exit(1)
