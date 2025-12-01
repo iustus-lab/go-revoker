@@ -212,8 +212,11 @@ func main() {
 	mux.HandleFunc("POST /check", CheckHandler)
 	mux.HandleFunc("POST /add", AddHandler)
 	srv := &http.Server{
-		Addr:    ":8080",
-		Handler: mux,
+		Addr:         ":8080",
+		Handler:      mux,
+		ReadTimeout:  5 * time.Second,
+		WriteTimeout: 10 * time.Second,
+		IdleTimeout:  120 * time.Second,
 	}
 	log.Println("Starting Revoker on port 8080")
 	log.Fatal(srv.ListenAndServe())
