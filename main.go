@@ -186,9 +186,9 @@ func main() {
 	r.HandleFunc("/check", CheckHandler).Methods("POST")
 	r.HandleFunc("/add", AddHandler).Methods("POST")
 	srv := &http.Server{
-		Addr: ":3005",
+		Addr: ":8080",
 		Handler: r,
 	}
-	log.Println("Starting Revoker on port 3005")
+	log.Println("Starting Revoker on port 8080")
 	log.Fatal(srv.ListenAndServe())
 }

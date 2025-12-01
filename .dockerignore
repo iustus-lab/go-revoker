@@ -1,4 +1,7 @@
-# flyctl launch added from .gitignore
 **/tmp
 **/revoker
 fly.toml
+docker-compose.yml
+README.md
+LICENSE
+CODE_OF_CONDUCT.md

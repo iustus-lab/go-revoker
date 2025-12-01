@@ -85,7 +85,3 @@ The check route allows you to check if a revocation exists in the bloom filter.
     "exists": true
 }
 ```
-
-## Development Environment
-
-During active development, the `docker-compose.yml` network is configured for development with our own projects. This will be removed once ready for general release.
