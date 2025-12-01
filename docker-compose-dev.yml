@@ -5,7 +5,8 @@ services:
     ports:
       - 8080:8080
     environment:
+      - BLOOM_MULTIPLE=false
+      - KRAKEND_SERVICE_NAME={YOUR_KRAKEND_SERVICE_NAME}
       - BLOOM_SERVER={YOUR_KRAKEND_BLOOM_SERVER}
-      - ENVIRONMENT=development
     volumes:
       - .:/go-revoker

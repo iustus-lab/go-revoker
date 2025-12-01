@@ -24,88 +24,81 @@ type check struct {
 }
 
 var (
-	bloomServers 	[]*client.Bloomfilter
-	mu 						sync.RWMutex
-	isProduction 	bool
+	bloomServers            []*client.Bloomfilter
+	mu                      sync.RWMutex
+	useMultipleBloomServers bool
 )
 
 const (
-	productionBloomPort = "8020"
-	internalDNSSuffix = ".internal"
+	bloomServerPort        = "8020"
+	internalDNSSuffix      = ".internal"
+	maxRequestBodySize     = 1 << 20 // 1 MB
 )
 
 func init() {
-	isProduction = os.Getenv("ENVIRONMENT") == "production"
+	useMultipleBloomServers = os.Getenv("BLOOM_MULTIPLE") == "true"
 	updateBloomServers()
-	if isProduction {
-    go periodicUpdate()
-  }
+	if useMultipleBloomServers {
+		go periodicUpdate()
+	}
 }
 
 func updateBloomServers() {
-  if isProduction {
-    updateProductionBloomServers()
-  } else {
-    updateDevBloomServer()
-  }
-}
+	if useMultipleBloomServers {
+		serviceName := os.Getenv("KRAKEND_SERVICE_NAME")
+		if serviceName == "" {
+			log.Fatal("KRAKEND_SERVICE_NAME environment variable is not set")
+		}
 
-func updateProductionBloomServers() {
-  appName := os.Getenv("GATEWAY_APP_NAME")
-  if appName == "" {
-    log.Fatal("GATEWAY_APP_NAME environment variable is not set")
-  }
+		fullDNSName := serviceName + internalDNSSuffix
+		ips, err := net.LookupIP(fullDNSName)
+		if err != nil {
+			log.Printf("Error looking up IPs for %s: %v", fullDNSName, err)
+			return
+		}
 
-  fullDNSName := appName + internalDNSSuffix
-  ips, err := net.LookupIP(fullDNSName)
-  if err != nil {
-    log.Printf("Error looking up IPs for %s: %v", fullDNSName, err)
-    return
-  }
+		var servers []*client.Bloomfilter
+		for _, ip := range ips {
+			if ip.To4() == nil { // This checks if it's an IPv6 address
+				serverAddress := net.JoinHostPort(ip.String(), bloomServerPort)
+				bf, err := client.New(serverAddress)
+				if err != nil {
+					log.Printf("Error connecting to bloom server %s: %v", serverAddress, err)
+					continue
+				}
+				servers = append(servers, bf)
+			}
+		}
 
-  var servers []*client.Bloomfilter
-  for _, ip := range ips {
-    if ip.To4() == nil { // This checks if it's an IPv6 address
-      serverAddress := net.JoinHostPort(ip.String(), productionBloomPort)
-      bf, err := client.New(serverAddress)
-      if err != nil {
-        log.Printf("Error connecting to bloom server %s: %v", serverAddress, err)
-        continue
-      }
-      servers = append(servers, bf)
-    }
-  }
+		mu.Lock()
+		bloomServers = servers
+		mu.Unlock()
 
-  mu.Lock()
-  bloomServers = servers
-  mu.Unlock()
+		log.Printf("Updated bloom servers: %v", servers)
+	} else {
+		bloomServer := os.Getenv("BLOOM_SERVER")
+		if bloomServer == "" {
+			log.Fatal("BLOOM_SERVER environment variable is not set")
+		}
 
-  log.Printf("Updated bloom servers: %v", servers)
-}
+		bf, err := client.New(bloomServer)
+		if err != nil {
+			log.Fatalf("Error connecting to bloom server %s: %v", bloomServer, err)
+		}
 
-func updateDevBloomServer() {
-  devBloomServer := os.Getenv("BLOOM_SERVER")
-  if devBloomServer == "" {
-    log.Fatal("BLOOM_SERVER environment variable is not set")
-  }
+		mu.Lock()
+		bloomServers = []*client.Bloomfilter{bf}
+		mu.Unlock()
 
-  bf, err := client.New(devBloomServer)
-  if err != nil {
-    log.Fatalf("Error connecting to dev bloom server %s: %v", devBloomServer, err)
-  }
-
-  mu.Lock()
-  bloomServers = []*client.Bloomfilter{bf}
-  mu.Unlock()
-
-  log.Printf("Using dev bloom server: %s", devBloomServer)
+		log.Printf("Using bloom server: %s", bloomServer)
+	}
 }
 
 func periodicUpdate() {
-  ticker := time.NewTicker(5 * time.Minute)
-  for range ticker.C {
-    updateBloomServers()
-  }
+	ticker := time.NewTicker(5 * time.Minute)
+	for range ticker.C {
+		updateBloomServers()
+	}
 }
 
 func getBloomClients() []*client.Bloomfilter {
@@ -121,6 +114,7 @@ func StatusHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func CheckHandler(w http.ResponseWriter, r *http.Request) {
+  r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodySize)
   var req RevokeRequest
   if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
     http.Error(w, err.Error(), http.StatusBadRequest)
@@ -152,6 +146,7 @@ func CheckHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func AddHandler(w http.ResponseWriter, r *http.Request) {
+  r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodySize)
   var req RevokeRequest
   if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
     http.Error(w, err.Error(), http.StatusBadRequest)
