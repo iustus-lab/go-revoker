@@ -3,9 +3,50 @@ Revoker
 
 Small Go service for revoking JWT tokens with [KrakenD](https://www.krakend.io/). To learn more about KrakenD's JWT revocation with bloom filters, check out their [documentation](https://www.krakend.io/docs/authorization/revoking-tokens/).
 
-## Work In Progress
+## Installation
 
-**This project is a work in progress and should not be considered complete, tested, functional or even remotely close to production ready.**
+### Download Binary
+
+Download the latest release from the [Releases page](https://github.com/iustus-lab/go-revoker/releases).
+
+```bash
+# Example: Download for Linux amd64
+curl -LO https://github.com/iustus-lab/go-revoker/releases/latest/download/revoker-linux-amd64
+chmod +x revoker-linux-amd64
+./revoker-linux-amd64
+```
+
+### Docker
+
+```bash
+# Pull from GitHub Container Registry
+docker pull ghcr.io/iustus-lab/go-revoker:latest
+
+# Or use a specific version
+docker pull ghcr.io/iustus-lab/go-revoker:1.0.0
+```
+
+## Building from Source
+
+### Local Build
+
+```bash
+# Development build
+go build -o revoker .
+
+# Production build with version
+go build -ldflags "-X main.version=v1.0.0" -o revoker .
+```
+
+### Docker Build
+
+```bash
+# Build with version
+docker build --build-arg VERSION=v1.0.0 -t revoker:v1.0.0 .
+
+# Build without version (defaults to "dev")
+docker build -t revoker:latest .
+```
 
 ## Configuration
 
@@ -91,27 +132,29 @@ The service maintains four (4) routes:
 
 #### `/ (GET)`
 
-The base route returns a 200 response to any GET request. This is a simple liveness check.
+The base route returns a 200 response to any GET request. This is a simple liveness check that also reports the application version.
 
 **Response:**
 
 ```json
 {
   "status": 200,
-  "message": "OK"
+  "message": "OK",
+  "version": "v1.0.0"
 }
 ```
 
 #### `/_health (GET)`
 
-The health route performs a deep health check by verifying connectivity to at least one bloom server.
+The health route performs a deep health check by verifying connectivity to at least one bloom server. Also reports the application version when healthy.
 
 **Response (healthy):**
 
 ```json
 {
   "status": 200,
-  "message": "healthy"
+  "message": "healthy",
+  "version": "v1.0.0"
 }
 ```
 
@@ -186,3 +229,28 @@ The check route allows you to check if a revocation exists in the bloom filter.
     "exists": true
 }
 ```
+
+## Releasing
+
+Releases are created by maintainers only, from the `master` branch.
+
+**Workflow:**
+
+1. Create a feature branch and make changes
+2. Open a pull request to `master`
+3. CI runs tests automatically on the PR
+4. After review and merge, a maintainer tags the release:
+
+```bash
+git checkout master
+git pull origin master
+git tag v1.0.0
+git push origin v1.0.0
+```
+
+This triggers the release workflow which:
+- Verifies the tag is on `master`
+- Runs tests
+- Builds binaries for Linux and macOS (amd64 and arm64)
+- Creates a GitHub Release with the binaries
+- Builds and pushes Docker images to GitHub Container Registry

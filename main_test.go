@@ -434,6 +434,10 @@ func TestStatusHandler(t *testing.T) {
 	if message, ok := result["message"].(string); !ok || message != "OK" {
 		t.Errorf("got message %v, want OK", result["message"])
 	}
+
+	if _, ok := result["version"].(string); !ok {
+		t.Error("expected version field in response")
+	}
 }
 
 func TestHealthHandler_NoServers(t *testing.T) {

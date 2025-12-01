@@ -18,6 +18,10 @@ import (
 	"github.com/krakendio/bloomfilter/v2/rpc/client"
 )
 
+// version is set at build time via ldflags
+// Example: go build -ldflags "-X main.version=v1.0.0"
+var version = "dev"
+
 // BloomServerDiscovery defines the interface for discovering bloom server addresses
 type BloomServerDiscovery interface {
 	// Discover returns a list of bloom server addresses
@@ -235,7 +239,11 @@ func getBloomClients() []*client.Bloomfilter {
 func StatusHandler(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
-	w.Write([]byte(`{"status": 200, "message": "OK"}`))
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":  200,
+		"message": "OK",
+		"version": version,
+	})
 }
 
 func HealthHandler(w http.ResponseWriter, r *http.Request) {
@@ -264,7 +272,11 @@ func HealthHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusOK)
-	w.Write([]byte(`{"status": 200, "message": "healthy"}`))
+	json.NewEncoder(w).Encode(map[string]interface{}{
+		"status":  200,
+		"message": "healthy",
+		"version": version,
+	})
 }
 
 func CheckHandler(w http.ResponseWriter, r *http.Request) {
