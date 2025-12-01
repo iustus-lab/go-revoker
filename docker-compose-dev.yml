@@ -5,8 +5,13 @@ services:
     ports:
       - 8080:8080
     environment:
-      - BLOOM_MULTIPLE=false
-      - KRAKEND_SERVICE_NAME={YOUR_KRAKEND_SERVICE_NAME}
-      - BLOOM_SERVER={YOUR_KRAKEND_BLOOM_SERVER}
+      # Static discovery mode (default) - comma-separated list of bloom servers
+      - BLOOM_DISCOVERY=static
+      - BLOOM_SERVERS=bloom-server:8020
+
+      # Uncomment below for DNS discovery mode (e.g., Fly.io, Kubernetes)
+      # - BLOOM_DISCOVERY=dns
+      # - BLOOM_DNS_NAME=krakend-gateway.internal
+      # - BLOOM_DNS_PORT=8020
     volumes:
       - .:/go-revoker
