@@ -324,6 +324,7 @@ func CheckHandler(w http.ResponseWriter, r *http.Request) {
     http.Error(w, "failed to encode response", http.StatusInternalServerError)
     return
   }
+  w.WriteHeader(http.StatusOK)
   w.Write(resp)
 }
 
