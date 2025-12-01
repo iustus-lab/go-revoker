@@ -168,11 +168,16 @@ func CheckHandler(w http.ResponseWriter, r *http.Request) {
   }
 
   w.Header().Set("Content-Type", "application/json")
-  json.NewEncoder(w).Encode(check{
+  resp, err := json.Marshal(check{
     Status:  http.StatusOK,
     Subject: subject,
     Exists:  exists,
   })
+  if err != nil {
+    http.Error(w, "failed to encode response", http.StatusInternalServerError)
+    return
+  }
+  w.Write(resp)
 }
 
 func AddHandler(w http.ResponseWriter, r *http.Request) {
